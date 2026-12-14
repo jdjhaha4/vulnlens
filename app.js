@@ -5,6 +5,11 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc = encodeURIComponent, dec = s => { try { return decodeURIComponent(s || ''); } catch { return s || ''; } };
 const view = $('#view');
+/* 모바일 표(.stack): 각 칸에 열 이름 붙이기 */
+const stackObs = new MutationObserver(() => {
+  for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; }
+});
+stackObs.observe(document.body, { childList: true, subtree: true });
 const store = {
   get(k, d) { try { const v = localStorage.getItem('vl.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('vl.' + k, JSON.stringify(v)); } catch {} },
@@ -330,6 +335,7 @@ function showHome() {
     <h1>오픈소스 취약점,<br>지금 바로 확인하세요</h1>
     <p class="mute">패키지와 버전을 입력하면 OSV, NVD, CISA KEV, EPSS를 한 번에 조회해 무엇부터 고쳐야 하는지 알려 줍니다.</p>
     <div class="chips">${EXAMPLES.map(x => `<a class="chip" style="border:1px solid var(--line);text-decoration:none" href="${x[1] ? `#p/${enc(x[1])}/${enc(x[2])}/${enc(x[3])}` : '#v/' + x[0]}">${esc(x[0])}</a>`).join('')}</div>
+    <a class="card bulk" href="#b"><b>여러 개를 한 번에 점검</b><p>라이브러리 목록을 붙여 넣거나 엑셀을 올리면 표로 정리하고 엑셀로 내려받을 수 있습니다 →</p></a>
     <h2>관심 패키지 <span class="mute" style="font-size:14px;font-weight:400">${watch.length}개</span></h2>
     ${watch.length ? `<ul class="list">${watch.map(w => `<li><a class="card" href="#p/${enc(w.e)}/${enc(w.n)}/${enc(w.v)}"><div class="top"><span class="id">${esc(w.n)}${w.v ? ' ' + esc(w.v) : ''}</span><span class="tag">${esc(w.e)}</span></div></a></li>`).join('')}</ul>
       <p><a href="#w"><button class="primary">관심 패키지 모두 점검</button></a></p>` : '<p class="mute">패키지 조회 화면에서 ☆를 누르면 여기에 추가됩니다.</p>'}
@@ -546,90 +552,475 @@ async function showWatch() {
   }, draw);
 }
 
-/* ---------- 파일 점검 (SBOM / lock 파일) ---------- */
-function parseFile(name, text) {
+/* ---------- 목록 점검: 붙여넣기 / 엑셀 / lock·SBOM 파일 ---------- */
+const ECO_ALIAS = {
+  npm: 'npm', node: 'npm', nodejs: 'npm', 'node.js': 'npm', javascript: 'npm', js: 'npm', typescript: 'npm', ts: 'npm', yarn: 'npm', pnpm: 'npm',
+  pypi: 'PyPI', python: 'PyPI', pip: 'PyPI', py: 'PyPI', maven: 'Maven', java: 'Maven', gradle: 'Maven', kotlin: 'Maven', jar: 'Maven', scala: 'Maven',
+  go: 'Go', golang: 'Go', cargo: 'crates.io', rust: 'crates.io', crates: 'crates.io', nuget: 'NuGet', '.net': 'NuGet', dotnet: 'NuGet', 'c#': 'NuGet', csharp: 'NuGet',
+  rubygems: 'RubyGems', ruby: 'RubyGems', gem: 'RubyGems', packagist: 'Packagist', php: 'Packagist', composer: 'Packagist',
+  pub: 'Pub', dart: 'Pub', flutter: 'Pub', hex: 'Hex', elixir: 'Hex', erlang: 'Hex', swift: 'SwiftURL', cran: 'CRAN', hackage: 'Hackage', haskell: 'Hackage'
+};
+for (const [v] of ECOS) if (v !== 'auto' && v !== 'nvd') ECO_ALIAS[v.toLowerCase()] = v;
+const ecoFrom = s => ECO_ALIAS[String(s || '').trim().toLowerCase()] || '';
+const qv = (e, v) => e === 'Go' && /^\d/.test(v) ? 'v' + v : v;
+const cleanVer = v => { const m = String(v || '').match(/\d[\w.\-+~:]*/); return m ? m[0].replace(/[.,;:]+$/, '') : ''; };
+const isVer = t => /^[=^~<>!v]*\d/i.test(t) && !/[/@]/.test(t) && !/^\d+[a-z]{3,}/i.test(t);
+/* OS·서버 소프트웨어: 패키지 저장소에 같은 이름의 다른 패키지가 있어 오판하기 쉬우므로 NVD로 안내 */
+const NATIVE = new Set('openssl libssl nginx httpd apache curl libcurl zlib sqlite sqlite3 glibc openssh bash sudo busybox linux kernel ffmpeg imagemagick libxml2 libpng libjpeg libjpeg-turbo expat pcre pcre2 bind bind9 ntp samba exim postfix haproxy squid vim wget gnutls xz xz-utils systemd openjdk jdk jre nodejs'.split(' '));
+/* Maven: artifactId만 적었을 때 흔한 라이브러리의 groupId 추정 */
+const MVN_RULES = [
+  [/^spring-boot/, 'org.springframework.boot'], [/^spring-security-/, 'org.springframework.security'], [/^spring-cloud-/, 'org.springframework.cloud'],
+  [/^spring-(data|kafka|batch|integration|amqp|session|ldap|retry)/, m => 'org.springframework.' + m[1]], [/^spring-/, 'org.springframework'],
+  [/^jackson-(databind|core|annotations)$/, 'com.fasterxml.jackson.core'], [/^jackson-dataformat-/, 'com.fasterxml.jackson.dataformat'], [/^jackson-datatype-/, 'com.fasterxml.jackson.datatype'],
+  [/^log4j-/, 'org.apache.logging.log4j'], [/^log4j$/, 'log4j'], [/^netty(-|$)/, 'io.netty'], [/^tomcat-embed-/, 'org.apache.tomcat.embed'], [/^poi(-|$)/, 'org.apache.poi'],
+  [/^commons-(lang3|text|collections4|compress|math3|csv|configuration2|dbcp2|pool2|email|vfs2|exec|imaging)$/, 'org.apache.commons'],
+  [/^commons-(io|codec|fileupload|beanutils|collections|lang|logging|net|validator|digester|dbcp|pool|httpclient)$/, m => m[0]],
+  [/^struts2-/, 'org.apache.struts'], [/^hibernate-validator$/, 'org.hibernate.validator'], [/^hibernate-/, 'org.hibernate'], [/^slf4j-/, 'org.slf4j'], [/^logback-/, 'ch.qos.logback'],
+  [/^(bcprov|bcpkix|bcpg|bcutil)-/, 'org.bouncycastle'], [/^(httpclient|httpcore|httpmime|httpasyncclient)$/, 'org.apache.httpcomponents'], [/^(httpclient5|httpcore5)$/, 'org.apache.httpcomponents.client5'],
+  [/^shiro-/, 'org.apache.shiro'], [/^kafka(-clients|_)/, 'org.apache.kafka'], [/^zookeeper$/, 'org.apache.zookeeper'], [/^guava$/, 'com.google.guava'], [/^gson$/, 'com.google.code.gson'],
+  [/^protobuf-java/, 'com.google.protobuf'], [/^snakeyaml$/, 'org.yaml'], [/^xstream$/, 'com.thoughtworks.xstream'], [/^fastjson2?$/, m => m[0] === 'fastjson2' ? 'com.alibaba.fastjson2' : 'com.alibaba'],
+  [/^okhttp$/, 'com.squareup.okhttp3'], [/^jsoup$/, 'org.jsoup'], [/^mybatis(-spring)?$/, 'org.mybatis'], [/^quartz$/, 'org.quartz-scheduler'], [/^(velocity|velocity-engine-core)$/, 'org.apache.velocity'],
+  [/^freemarker$/, 'org.freemarker'], [/^thymeleaf/, 'org.thymeleaf'], [/^junit$/, 'junit'], [/^json-smart$/, 'net.minidev'], [/^nimbus-jose-jwt$/, 'com.nimbusds'], [/^jjwt/, 'io.jsonwebtoken'],
+  [/^(xercesImpl)$/, 'xerces'], [/^dom4j$/, 'org.dom4j'], [/^activemq-/, 'org.apache.activemq'], [/^mysql-connector-java$/, 'mysql'], [/^mysql-connector-j$/, 'com.mysql'],
+  [/^postgresql$/, 'org.postgresql'], [/^h2$/, 'com.h2database'], [/^ognl$/, 'ognl'], [/^(tika-core|tika-parsers)$/, 'org.apache.tika'], [/^(cxf-)/, 'org.apache.cxf'], [/^(axis2)/, 'org.apache.axis2'],
+  [/^(lucene-core)$/, 'org.apache.lucene'], [/^(solr-core)$/, 'org.apache.solr'], [/^(groovy|groovy-all)$/, 'org.codehaus.groovy'], [/^(jetty-server|jetty-http|jetty-util)$/, 'org.eclipse.jetty'],
+  [/^(undertow-core)$/, 'io.undertow'], [/^(kotlin-stdlib)/, 'org.jetbrains.kotlin'], [/^(reactor-netty|reactor-core)/, 'io.projectreactor'], [/^(spring)$/, 'org.springframework']
+];
+function mavenGuess(a) {
+  if (!a || a.includes(':') || a.includes('/')) return '';
+  for (const [re, g] of MVN_RULES) { const m = a.match(re); if (m) return (typeof g === 'function' ? g(m) : g) + ':' + a; }
+  return '';
+}
+const SKIP = /^([-*•·]|\d+[.)]|implementation|api|compile|compileonly|runtimeonly|testimplementation|testcompile|annotationprocessor|kapt|require|import|from|install|add|-d|--save|--save-dev|-s|-g|dependency|dependencies)$/i;
+
+/* 한 줄(또는 한 행의 셀들)을 { n, v, e } / { cve } / { purl } 로 */
+function lineEntry(raw, cells) {
+  let toks = cells.flatMap(c => String(c).trim().split(/\s+/)).map(t => t.replace(/^['"`(\[{]+|['"`)\]},;]+$/g, '')).filter(Boolean);
+  for (const t of toks) {
+    if (/^CVE-\d{4}-\d{4,}$/i.test(t)) return { raw, cve: t.toUpperCase() };
+    if (/^pkg:/.test(t)) return { raw, purl: t };
+  }
+  const out = { raw, n: '', v: '', e: '' };
+  if (toks.filter(t => !isVer(t)).length > 1) toks = toks.filter(t => { const e = !out.e && ecoFrom(t); if (e) { out.e = e; return false; } return true; });
+  toks = toks.filter(t => !SKIP.test(t));
+  const names = [], vers = [];
+  for (const t of toks) {
+    let m;
+    if (/^[\w.\-]+:[\w.\-]+:\S+$/.test(t) && !t.includes('/')) { const p = t.split(':'); names.push(p[0] + ':' + p[1]); vers.push(p[2]); out.e ||= 'Maven'; continue; }
+    if ((m = t.match(/^([^=<>~!]+?)(===?|>=|<=|~=|!=|>|<)(.+)$/))) { names.push(m[1]); vers.push(m[3]); continue; }
+    if ((m = t.match(/^(@?[^@]+)@(.+)$/))) { names.push(m[1]); vers.push(m[2]); continue; }
+    (isVer(t) ? vers : names).push(t);
+  }
+  if (!names.length) return null;
+  let n = names[0].replace(/\[[^\]]*\]$/, '');
+  if (names.length > 1 && /^[a-z][\w-]*(\.[\w-]+)+$/i.test(names[0]) && /^[\w.\-]+$/.test(names[1]) && (!out.e || out.e === 'Maven') && !names[0].includes(':')) { n = names[0] + ':' + names[1]; out.e ||= 'Maven'; }
+  if (n.includes(':') && !n.includes('/') && !out.e) out.e = 'Maven';
+  if (n.length > 214 || !/[a-z]/i.test(n)) return null;
+  out.n = n; out.v = cleanVer(vers[0]);
+  return out;
+}
+
+/* 텍스트 → 행(셀 배열) */
+function textToRows(text) {
+  const lines = text.split(/\r?\n/).map(l => l.replace(/^\s*(#|\/\/).*$/, '').replace(/\s+#\s.*$/, '')).filter(l => l.trim());
+  const need = Math.max(1, Math.ceil(lines.length * 0.6));
+  const delim = ['\t', ',', ';', '|'].find(d => lines.filter(l => l.includes(d)).length >= need && !(d === ',' && lines.some(l => /[<>=~]=?\s*\d[^,\s]*,/.test(l))));
+  return delim ? lines.map(l => l.split(delim).map(c => c.trim().replace(/^"(.*)"$/, '$1'))) : lines.map(l => [l.trim()]);
+}
+
+/* 행 → 항목. 첫 15행 안에서 머리글(이름/버전/생태계/그룹/purl 열)을 찾으면 그 열을 씀 */
+const HEAD = [
+  ['purl', /purl/i], ['group', /group|그룹/i], ['ver', /version|^ver\b|버전|릴리[스즈]/i],
+  ['eco', /ecosystem|생태계|^type$|유형|종류|language|언어|platform|플랫폼|manager|매니저|registry/i], ['cve', /^cve/i],
+  ['name', /name|package|library|^lib|component|artifact|module|dependenc|패키지|라이브러리|이름|명칭|컴포넌트|모듈|구성\s*요소|오픈\s*소스|소프트웨어|제품/i]
+];
+function rowsToEntries(rows) {
+  rows = rows.map(r => (r || []).map(c => String(c ?? '').trim())).filter(r => r.some(Boolean));
+  let hi = -1, col = {};
+  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+    const c = {};
+    rows[i].forEach((x, j) => { if (!x || /\d+\.\d+/.test(x) || x.length > 40) return; for (const [k, re] of HEAD) if (c[k] == null && re.test(x)) { c[k] = j; break; } });
+    if (c.purl != null || (c.name != null && (c.ver != null || c.eco != null || c.group != null))) { hi = i; col = c; break; }
+  }
+  const out = [];
+  rows.forEach((r, i) => {
+    if (i <= hi) return;
+    const raw = r.filter(Boolean).join(' ');
+    if (hi < 0) {
+      if (i < 3 && !/\d/.test(raw) && r.some(x => HEAD[5][1].test(x) || HEAD[2][1].test(x))) return;
+      const e = lineEntry(raw, r); if (e) out.push(e); return;
+    }
+    const get = k => col[k] != null ? r[col[k]] || '' : '';
+    if (/^pkg:/.test(get('purl'))) { out.push({ raw, purl: get('purl') }); return; }
+    const name = get('name'), ver = get('ver'), g = get('group'), eco = ecoFrom(get('eco'));
+    if (!name) { if (/^CVE-\d{4}-\d+$/i.test(get('cve'))) out.push({ raw, cve: get('cve').toUpperCase() }); return; }
+    let e;
+    if (/\s/.test(name) && !/[@=:]/.test(name)) e = { raw, n: name, v: cleanVer(ver), e: '' };
+    else e = lineEntry(raw, ver ? [name, ver] : [name]);
+    if (!e) return;
+    if (e.n && g && !e.n.includes(':')) { e.n = g + ':' + e.n; e.e = 'Maven'; }
+    if (e.n && eco) e.e = eco;
+    out.push(e);
+  });
+  return out;
+}
+
+/* lock / SBOM 파일 */
+function parseManifest(name, text) {
   const out = [], low = name.toLowerCase();
-  const add = (e, n, v) => { if (n && v) out.push({ e, n, v: String(v).trim() }); };
-  const addPurl = p => { if (p && /^pkg:/.test(p) && p.includes('@')) out.push({ purl: p }); };
-  if (/\.json$|\.cdx$|\.spdx$/.test(low) || /^\s*\{/.test(text)) {
+  const add = (e, n, v) => { if (n && v) out.push({ raw: n + '@' + v, e, n, v: String(v).trim() }); };
+  const addPurl = p => { if (p && /^pkg:/.test(p) && p.includes('@')) out.push({ raw: p, purl: p }); };
+  if (/^\s*[{[]/.test(text)) {
     const d = JSON.parse(text);
-    if (d.bomFormat === 'CycloneDX') {
-      const walk = cs => (cs || []).forEach(c => { addPurl(c.purl); walk(c.components); }); walk(d.components);
-    } else if (d.spdxVersion) {
-      for (const p of d.packages || []) for (const r of p.externalRefs || []) if (r.referenceType === 'purl') addPurl(r.referenceLocator);
-    } else if (d.lockfileVersion) {
-      if (d.packages) for (const [k, v] of Object.entries(d.packages)) { if (!k) continue; add('npm', v.name || k.split('node_modules/').pop(), v.version); }
+    if (d.bomFormat === 'CycloneDX') { const walk = cs => (cs || []).forEach(c => { addPurl(c.purl); walk(c.components); }); walk(d.components); }
+    else if (d.spdxVersion) { for (const p of d.packages || []) for (const r of p.externalRefs || []) if (r.referenceType === 'purl') addPurl(r.referenceLocator); }
+    else if (d.lockfileVersion) {
+      if (d.packages) for (const [k, v] of Object.entries(d.packages)) { if (k) add('npm', v.name || k.split('node_modules/').pop(), v.version); }
       else { const walk = deps => Object.entries(deps || {}).forEach(([n, v]) => { add('npm', n, v.version); walk(v.dependencies); }); walk(d.dependencies); }
-    } else if (d.dependencies || d.devDependencies) {
-      for (const [n, v] of Object.entries({ ...d.dependencies, ...d.devDependencies })) { const m = String(v).match(/\d+\.\d+(\.\d+)?[\w.+-]*/); if (m) add('npm', n, m[0]); }
+    } else if (d.packages && Array.isArray(d.packages) && d.packages[0]?.name) { for (const p of d.packages) add('Packagist', p.name, p.version); }
+    else if (d.require || d.dependencies || d.devDependencies) {
+      const eco = d.require ? 'Packagist' : 'npm';
+      for (const [n, v] of Object.entries({ ...d.require, ...d.dependencies, ...d.devDependencies })) { const m = String(v).match(/\d+\.\d+(\.\d+)?[\w.+-]*/); if (m && n !== 'php') add(eco, n, m[0]); }
     }
   } else if (low.endsWith('go.mod')) {
     for (const m of text.matchAll(/^\s*(?:require\s+)?([\w.\-~/]+\.[\w.\-~/]+)\s+(v[\w.+\-]+)/gm)) add('Go', m[1], m[2]);
-  } else if (low.endsWith('cargo.lock') || low.endsWith('poetry.lock') || low.endsWith('uv.lock')) {
+  } else if (/(cargo|poetry|uv)\.lock$/.test(low)) {
     const eco = low.endsWith('cargo.lock') ? 'crates.io' : 'PyPI';
     for (const m of text.matchAll(/\[\[package\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nversion\s*=\s*"([^"]+)"/g)) add(eco, m[1], m[2]);
   } else if (low.endsWith('gemfile.lock')) {
     for (const m of text.matchAll(/^ {4}([A-Za-z0-9_.\-]+) \(([\d][^)]*)\)$/gm)) add('RubyGems', m[1], m[2]);
-  } else if (low.endsWith('.xml')) {
+  } else if (low.endsWith('pom.xml') || /<project[\s>]/.test(text)) {
     const props = Object.fromEntries([...(text.match(/<properties>([\s\S]*?)<\/properties>/)?.[1] || '').matchAll(/<([\w.\-]+)>([^<]+)<\/\1>/g)].map(m => [m[1], m[2]]));
     for (const m of text.matchAll(/<dependency>([\s\S]*?)<\/dependency>/g)) {
       const g = m[1].match(/<groupId>([^<]+)/)?.[1], a = m[1].match(/<artifactId>([^<]+)/)?.[1];
       let v = m[1].match(/<version>([^<]+)/)?.[1]; if (v) v = v.replace(/\$\{([^}]+)\}/g, (_, k) => props[k] || '');
       if (g && a && v && !v.includes('${')) add('Maven', g + ':' + a, v);
     }
-  } else {
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.replace(/#.*/, '').match(/^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]*\])?\s*==\s*([^\s;,]+)/); if (m) add('PyPI', m[1], m[2]);
+  }
+  return out;
+}
+
+/* SheetJS: 필요할 때만 불러옴 (공식 CDN 0.20.3, 무결성 검증) */
+let xlsxP = null;
+function loadXlsx() {
+  return xlsxP ||= new Promise((ok, no) => {
+    if (window.XLSX) return ok(window.XLSX);
+    const s = document.createElement('script');
+    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.integrity = 'sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT';
+    s.crossOrigin = 'anonymous';
+    s.onload = () => ok(window.XLSX);
+    s.onerror = () => { xlsxP = null; no(new Error('엑셀 라이브러리를 불러오지 못했습니다 (네트워크 확인)')); };
+    document.head.appendChild(s);
+  });
+}
+async function readText(f) {
+  const b = await f.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { return new TextDecoder('euc-kr').decode(b); }
+}
+async function fileToEntries(f) {
+  const low = f.name.toLowerCase();
+  if (/\.(xlsx|xlsm|xlsb|xls|ods)$/.test(low)) {
+    const X = await loadXlsx();
+    const wb = X.read(await f.arrayBuffer(), { type: 'array' });
+    return wb.SheetNames.flatMap(s => rowsToEntries(X.utils.sheet_to_json(wb.Sheets[s], { header: 1, raw: false, defval: '' })));
+  }
+  const text = await readText(f);
+  if (/^\s*[{[]/.test(text) || /(go\.mod|\.lock|pom\.xml)$/.test(low) || /<project[\s>]/.test(text)) return parseManifest(f.name, text);
+  const e = rowsToEntries(textToRows(text));
+  if (/requirements[^/\\]*\.(txt|in)$/.test(low)) e.forEach(x => { if (x.n && !x.e) x.e = 'PyPI'; });
+  return e;
+}
+
+/* deps.dev: 패키지·버전이 실제로 그 생태계에 있는지 확인 (생태계 자동 판별용) */
+const DEPS_SYS = { npm: 'npm', PyPI: 'pypi', Maven: 'maven', Go: 'go', 'crates.io': 'cargo', NuGet: 'nuget', RubyGems: 'rubygems' };
+const depsCache = new Map();
+function depsHas(eco, n, v) {
+  const sys = DEPS_SYS[eco]; if (!sys) return Promise.resolve(null);
+  const k = [sys, n, v].join('|');
+  if (!depsCache.has(k)) depsCache.set(k, getJson(`https://api.deps.dev/v3/systems/${sys}/packages/${enc(n)}` + (v ? '/versions/' + enc(v) : ''), {}, 15000).then(d => !!d).catch(() => null));
+  return depsCache.get(k);
+}
+const osvCache = new Map();
+const osvVulnC = id => { if (!osvCache.has(id)) osvCache.set(id, osvVuln(id).catch(() => null)); return osvCache.get(id); };
+function pkgInfo(r) {
+  if (r.purl) { const m = r.purl.match(/^pkg:([^/]+)\/(.+?)(?:@([^?#]+))?(?:[?#].*)?$/) || []; return { n: dec(m[2] || '').replace('/', m[1] === 'maven' ? ':' : '/'), v: dec(m[3] || ''), e: '' }; }
+  return { n: r.n, v: r.v, e: r.eco };
+}
+const labelOf = i => i.n + (i.v ? '@' + i.v : '');
+
+const nameFor = (r, eco) => eco === 'Maven' && r.mvn ? r.mvn : r.n;
+let lastBulk = null;
+async function runBulk(title, entries, defEco) {
+  navId++; const my = navId;
+  if (location.hash !== '#r') history.pushState(null, '', '#r');
+  const seen = new Map();
+  for (const e of entries) { const k = e.cve || e.purl || [e.e, e.n.toLowerCase(), e.v].join('|'); if (!seen.has(k)) seen.set(k, e); }
+  const rows = [...seen.values()].map(e => ({ ...e, eco: '', cands: [], hits: {}, status: '', note: '', keys: [] }));
+  view.innerHTML = `<h1 style="overflow-wrap:anywhere">${esc(title)}</h1>` + loading(`${rows.length}개 항목의 생태계를 확인하는 중…`);
+  try {
+    /* 1) 후보 생태계 전부를 OSV에 한 번에 물어봄 */
+    const qs = [];
+    for (const r of rows) {
+      if (r.cve) continue;
+      if (r.purl) { qs.push({ r, eco: '', q: { package: { purl: r.purl } } }); continue; }
+      if (!r.e && (NATIVE.has(r.n.toLowerCase()) || /\s/.test(r.n))) { r.native = true; continue; }
+      r.cands = r.e ? [r.e] : defEco !== 'auto' && defEco !== 'nvd' ? [defEco] : autoEcos(r.n);
+      r.mvn = mavenGuess(r.n);
+      if (r.mvn && !r.e && !r.cands.includes('Maven')) r.cands = ['Maven', ...r.cands];
+      for (const eco of r.cands) qs.push({ r, eco, q: { package: { name: nameFor(r, eco), ecosystem: eco }, ...(r.v ? { version: qv(eco, r.v) } : {}) } });
+    }
+    for (let i = 0; i < qs.length; i += 1000) {
+      const ch = qs.slice(i, i + 1000);
+      const d = await post(OSV + 'querybatch', { queries: ch.map(x => x.q) });
+      (d?.results || []).forEach((res, j) => { const ids = (res.vulns || []).map(v => v.id); if (ids.length) ch[j].r.hits[ch[j].eco] = ids; });
+      setProg(my, `OSV 조회 ${Math.min(i + 1000, qs.length)}/${qs.length}`);
+    }
+    if (my !== navId) return;
+    /* 2) 생태계 결정: 하나만 걸리면 그것, 여럿이면 deps.dev + 목록의 다수 생태계, 안 걸리면 존재 여부 확인 */
+    const vote = {};
+    for (const r of rows) { const hk = Object.keys(r.hits); const e = r.e || (hk.length === 1 ? hk[0] : ''); if (e) vote[e] = (vote[e] || 0) + 1; }
+    const byVote = a => [...a].sort((x, y) => (vote[y] || 0) - (vote[x] || 0));
+    const amb = [], none = [];
+    for (const r of rows) {
+      if (r.cve) { r.eco = 'CVE'; continue; }
+      if (r.purl) { r.eco = r.purl.slice(4).split('/')[0]; continue; }
+      if (r.native) { r.status = 'unknown'; r.note = 'OS·서버 소프트웨어로 보여 NVD 검색으로 확인하세요'; continue; }
+      const hk = Object.keys(r.hits);
+      if (hk.length === 1) r.eco = hk[0];
+      else if (hk.length > 1) amb.push(r);
+      else none.push(r);
+    }
+    setProg(my, '생태계 판별 중…');
+    await pool(amb, 8, async r => {
+      const hk = byVote(Object.keys(r.hits)), ex = [];
+      for (const e of hk) if (await depsHas(e, nameFor(r, e), qv(e, r.v))) ex.push(e);
+      r.eco = (ex.length ? ex : hk)[0];
+      if (ex.length !== 1) r.note = `생태계 추정: ${hk.join(', ')}에 같은 이름이 있음`;
+    });
+    await pool(none, 8, async r => {
+      let unsure = false;
+      for (const e of byVote(r.cands)) {
+        const has = await depsHas(e, nameFor(r, e), '');
+        if (has) { r.eco = e; break; }
+        if (has == null) unsure = true;
+      }
+      if (!r.eco && r.cands.length === 1 && unsure) r.eco = r.cands[0];
+      if (!r.eco) { r.status = 'unknown'; return; }
+      if (r.v && (await depsHas(r.eco, nameFor(r, r.eco), qv(r.eco, r.v))) === false) r.note = '레지스트리에 이 버전이 없음 (버전 표기 확인)';
+    }, (d, n) => setProg(my, `패키지 존재 확인 ${d}/${n}`));
+    for (const r of rows) {
+      if (r.eco === 'Maven' && r.mvn) { r.n = r.mvn; r.note = r.note || 'groupId 자동 추정: ' + r.mvn.split(':')[0]; }
+      if (r.status === 'unknown' && (r.e === 'Maven' || defEco === 'Maven') && !r.n.includes(':')) r.note = 'Maven은 groupId:artifactId 형식으로 넣어 주세요';
+    }
+    if (my !== navId) return;
+    /* 3) 취약점 상세 */
+    const owners = new Map();
+    for (const r of rows) for (const id of (r.hits[r.purl ? '' : r.eco] || [])) { if (!owners.has(id)) owners.set(id, []); owners.get(id).push(r); }
+    const map = new Map(), kevP = loadKev().catch(() => null);
+    await pool([...owners.keys()], 10, async id => {
+      const v = await osvVulnC(id); if (!v) return;
+      for (const r of owners.get(id)) { const info = pkgInfo(r); r.label = labelOf(info); const it = addOsv(map, v, info); if (!r.keys.includes(it.key)) r.keys.push(it.key); }
+    }, (d, n) => setProg(my, `취약점 상세 ${d}/${n}`));
+    for (const r of rows.filter(r => r.cve)) {
+      const v = await osvVulnC(r.cve);
+      if (v) addOsv(map, v, null);
+      if (!map.has(r.cve)) map.set(r.cve, { key: r.cve, cve: r.cve, ids: [r.cve], summary: '', scores: [], ghsaSev: '', pkgs: [], ecos: new Set() });
+      r.keys = [r.cve]; r.n = r.cve; r.label = '';
+    }
+    for (const r of rows) if (!r.label) r.label = r.cve ? '' : labelOf(pkgInfo(r));
+    const items = [...map.values()];
+    setProg(my, 'KEV·EPSS 확인 중…');
+    await Promise.allSettled([kevP, loadEpss(items.filter(i => i.cve).map(i => i.cve))]);
+    await pool(items.filter(i => i.cve), 12, async it => { it.rec = await loadCveRec(it.cve); }, (d, n) => setProg(my, `CVE.org·CISA 점수 ${d}/${n}`));
+    if (my !== navId) return;
+    items.forEach(assess);
+    lastBulk = { title, rows, M: map, at: new Date() };
+    renderBulk(navId);
+  } catch (e) { if (my === navId) view.insertAdjacentHTML('beforeend', `<p class="err">점검 실패: ${esc(e.message)}</p>`); }
+}
+
+function rowSum(r, M) {
+  const its = r.keys.map(k => M.get(k)).filter(Boolean);
+  const c = [0, 0, 0, 0]; its.forEach(i => c[i.p]++);
+  const mine = i => i.pkgs.find(p => p.label === r.label);
+  const fixes = its.map(i => mine(i)?.fix).filter(Boolean).sort(cmpVer);
+  return {
+    its, c, worst: its.length ? Math.min(...its.map(i => i.p)) : null,
+    kev: its.filter(i => i.kev).length, epss: Math.max(0, ...its.map(i => i.epss?.e || 0)), cvss: Math.max(0, ...its.map(i => i.best?.score || 0)),
+    fix: fixes.length ? fixes[fixes.length - 1] : '', nofix: r.cve ? 0 : its.filter(i => !mine(i)?.fix).length
+  };
+}
+const rank = r => r.s.worst != null ? r.s.worst : r.status === 'unknown' ? 4 : 5;
+const stTxt = r => r.s.worst != null ? PRI[r.s.worst].k : r.status === 'unknown' ? '확인 불가' : '안전';
+const stCol = r => r.s.worst != null ? PRI[r.s.worst].c : r.status === 'unknown' ? 'var(--brown)' : '#2f855a';
+const rowHref = r => r.cve ? '#v/' + enc(r.cve) : r.purl ? '#purl/' + enc(r.purl) : r.status === 'unknown' ? '#nvd/' + enc(r.n + (r.v ? ' ' + r.v : '')) : `#p/${enc(r.eco)}/${enc(r.n)}/${enc(r.v)}`;
+
+function renderBulk(my) {
+  const { title, rows, M } = lastBulk;
+  rows.forEach(r => { r.s = rowSum(r, M); });
+  rows.sort((a, b) => rank(a) - rank(b) || b.s.its.length - a.s.its.length || a.n.localeCompare(b.n));
+  const groups = { all: rows, vuln: rows.filter(r => r.s.its.length), unknown: rows.filter(r => r.status === 'unknown'), safe: rows.filter(r => !r.s.its.length && r.status !== 'unknown') };
+  const items = sortItems([...M.values()]);
+  let tab = 'lib', flt = groups.vuln.length ? 'vuln' : 'all';
+  view.innerHTML = `
+    <h1 style="overflow-wrap:anywhere">${esc(title)}</h1>
+    <p class="mute">항목 ${rows.length}개 · 취약 ${groups.vuln.length}개 · 취약점 ${M.size}건${groups.unknown.length ? ` · 확인 불가 ${groups.unknown.length}개` : ''}</p>
+    ${summaryBar(items, null).replace(/<button /g, '<button disabled ')}
+    <div class="chips"><button class="primary" id="xlsx">엑셀 다운로드</button><button class="chip" id="csv">CSV 복사</button><a class="chip" style="border:1px solid var(--line);text-decoration:none" href="#b">새 목록</a></div>
+    <div class="seg" role="tablist">
+      <button role="tab" data-tab="lib" aria-selected="true">라이브러리별</button><button role="tab" data-tab="vul" aria-selected="false">취약점별 ${items.length}</button>
+    </div>
+    <div class="chips" id="flt"></div>
+    <div id="bt"></div>
+    <p class="hint">일괄 점검에는 NVD 점수를 넣지 않았습니다(호출 제한 때문). 항목을 누르면 NVD를 포함한 상세 정보를 볼 수 있습니다. "확인 불가"는 패키지 저장소에서 찾지 못한 이름으로, 누르면 NVD 키워드 검색으로 이어집니다.</p>`;
+  const F = [['all', '전체'], ['vuln', '취약'], ['unknown', '확인 불가'], ['safe', '안전']];
+  const draw = () => {
+    if (my !== navId) return;
+    $('#flt').hidden = tab !== 'lib';
+    $('#flt').innerHTML = F.map(([k, l]) => `<button class="chip" data-flt="${k}" aria-pressed="${flt === k}">${l} ${groups[k].length}</button>`).join('');
+    view.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
+    if (tab === 'vul') { $('#bt').innerHTML = items.length ? `<ul class="list">${items.map(it => card(it, true)).join('')}</ul>` : '<p class="mute">발견된 취약점이 없습니다.</p>'; return; }
+    const list = groups[flt];
+    $('#bt').innerHTML = list.length ? `<table class="stack lib"><thead><tr><th>상태</th><th>라이브러리</th><th>취약점</th><th>위험 지표</th><th>권장 버전</th></tr></thead><tbody>
+      ${list.map(r => `<tr>
+        <td><span class="pri" style="--c:${stCol(r)}">${esc(stTxt(r))}</span></td>
+        <td><a href="${rowHref(r)}"><b>${esc(r.n || r.raw)}</b></a> ${esc(r.v)}<br><span class="tag">${esc(r.eco || '생태계 미확인')}</span>${r.note ? `<br><span class="hint">${esc(r.note)}</span>` : ''}</td>
+        <td>${r.s.its.length ? `${r.s.c[0] ? `<b style="color:var(--p0)">긴급 ${r.s.c[0]}</b> ` : ''}${r.s.c[1] ? `<b style="color:var(--p1)">높음 ${r.s.c[1]}</b> ` : ''}${r.s.c[2] + r.s.c[3] ? `그 외 ${r.s.c[2] + r.s.c[3]}` : ''}` : r.status === 'unknown' ? '<span class="mute">NVD에서 찾기 →</span>' : '<span class="mute">알려진 취약점 없음</span>'}</td>
+        <td>${r.s.its.length ? `${r.s.kev ? `<span class="tag kev">KEV ${r.s.kev}</span> ` : ''}EPSS ${pct(r.s.epss)} · CVSS ${r.s.cvss || '-'}` : ''}</td>
+        <td>${r.s.fix ? `<b>${esc(r.s.fix)}</b>${r.s.nofix ? `<br><span class="hint">수정 없음 ${r.s.nofix}건</span>` : ''}` : r.s.its.length && !r.cve ? '<span class="hint">수정 버전 없음</span>' : ''}</td>
+      </tr>`).join('')}</tbody></table>` : '<p class="mute">해당 항목이 없습니다.</p>';
+  };
+  view.addEventListener('click', bulkClick);
+  function bulkClick(e) {
+    if (my !== navId) { view.removeEventListener('click', bulkClick); return; }
+    const t = e.target.closest('[data-tab],[data-flt],#xlsx,#csv'); if (!t) return;
+    if (t.dataset.tab) { tab = t.dataset.tab; draw(); }
+    else if (t.dataset.flt) { flt = t.dataset.flt; draw(); }
+    else if (t.id === 'xlsx') exportXlsx(t);
+    else if (t.id === 'csv') copyCsv(t);
+  }
+  draw();
+}
+
+/* 내보내기 표 */
+function scoreBy(it, re) { const s = allScores(it).find(x => re.test(x.src) && x.score != null && x.ver !== '2.0'); return s ? s.score : ''; }
+function exportTables() {
+  const { rows, M } = lastBulk;
+  const lib = [['상태', '라이브러리', '입력 버전', '생태계', '긴급', '높음', '보통', '낮음', 'KEV 등재 수', '최대 EPSS', '최고 CVSS', '권장 버전', '수정 버전 없음', '취약점 ID', '비고', '입력 원문']];
+  const vul = [['우선순위', '취약점 ID', '관련 ID', '라이브러리', '버전', '생태계', '수정 버전', 'KEV', 'KEV 등재일', 'KEV 조치 기한', '랜섬웨어', 'EPSS', 'EPSS 백분위', '최고 CVSS', 'CNA CVSS', 'CISA ADP CVSS', 'OSV·GHSA CVSS', '점수 불일치', 'SSVC 악용', '판정 근거', '요약', '링크']];
+  for (const r of rows) {
+    const s = r.s;
+    lib.push([stTxt(r), r.n || r.raw, r.v, r.eco, s.c[0], s.c[1], s.c[2], s.c[3], s.kev, s.its.length ? s.epss : '', s.cvss || '', s.fix, s.nofix || '', s.its.map(i => i.key).join(', '), r.note, r.raw]);
+    for (const it of sortItems([...s.its])) {
+      const k = it.kev, p = it.pkgs.find(x => x.label === r.label);
+      vul.push([PRI[it.p].k, it.key, it.ids.filter(x => x !== it.key).join(', '), r.n, r.v, r.eco, p?.fix || '', k ? 'Y' : '', k?.[0] || '', k?.[1] || '', k?.[2] === 'Known' ? 'Y' : '',
+        it.epss ? it.epss.e : '', it.epss ? it.epss.p : '', it.best?.score ?? '', scoreBy(it, /^CNA/), scoreBy(it, /^CISA/), scoreBy(it, /^OSV/), it.mis ? 'Y' : '',
+        it.rec?.ssvc?.Exploitation || '', it.reasons.join(' / '), it.summary || it.rec?.title || '', it.cve ? 'https://nvd.nist.gov/vuln/detail/' + it.cve : 'https://osv.dev/vulnerability/' + it.key]);
     }
   }
-  const seen = new Set();
-  return out.filter(x => { const k = x.purl || x.e + x.n + x.v; if (seen.has(k)) return false; seen.add(k); return true; });
+  return { lib, vul };
 }
-let lastFile = null;
-async function runFile(f) {
-  navId++; const my = navId;
-  if (location.hash !== '#f') history.pushState(null, '', '#f');
-  view.innerHTML = `<h1>${esc(f.name)}</h1>` + loading('파일 분석 중…');
-  let deps;
-  try { deps = parseFile(f.name, await f.text()); } catch (e) { view.innerHTML += `<p class="err">파일을 읽지 못했습니다: ${esc(e.message)}</p>`; return; }
-  if (!deps.length) { view.innerHTML = `<h1>${esc(f.name)}</h1><div class="box">버전이 고정된 의존성을 찾지 못했습니다.<p class="hint">지원: CycloneDX·SPDX JSON, package-lock.json, package.json, requirements.txt, go.mod, Cargo.lock, poetry.lock, Gemfile.lock, pom.xml</p></div>`; return; }
-  setProg(my, `의존성 ${deps.length}개를 OSV에서 조회 중…`);
+async function exportXlsx(btn) {
+  const old = btn.textContent; btn.textContent = '만드는 중…'; btn.disabled = true;
   try {
-    const ids = new Map();
-    for (let i = 0; i < deps.length; i += 500) {
-      const chunk = deps.slice(i, i + 500);
-      const d = await post(OSV + 'querybatch', { queries: chunk.map(x => x.purl ? { package: { purl: x.purl } } : { package: { name: x.n, ecosystem: x.e }, version: x.v }) });
-      (d?.results || []).forEach((r, j) => (r.vulns || []).forEach(v => { if (!ids.has(v.id)) ids.set(v.id, []); ids.get(v.id).push(chunk[j]); }));
+    const X = await loadXlsx();
+    const { lib, vul } = exportTables(), { title, at } = lastBulk;
+    const mk = (aoa, w) => {
+      const ws = X.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = w.map(wch => ({ wch }));
+      if (aoa.length > 1) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { c: 0, r: 0 }, e: { c: aoa[0].length - 1, r: aoa.length - 1 } }) };
+      ws['!freeze'] = { xSplit: 0, ySplit: 1 };
+      return ws;
+    };
+    const wsL = mk(lib, [9, 40, 12, 10, 6, 6, 6, 6, 9, 9, 9, 14, 9, 40, 30, 30]);
+    const wsV = mk(vul, [8, 18, 24, 34, 12, 10, 14, 5, 11, 11, 8, 8, 10, 9, 9, 10, 11, 9, 10, 40, 60, 44]);
+    for (let i = 1; i < lib.length; i++) { const c = wsL[X.utils.encode_cell({ r: i, c: 9 })]; if (c && c.t === 'n') c.z = '0.0%'; }
+    for (let i = 1; i < vul.length; i++) {
+      for (const col of [11, 12]) { const c = wsV[X.utils.encode_cell({ r: i, c: col })]; if (c && c.t === 'n') c.z = '0.0%'; }
+      const id = wsV[X.utils.encode_cell({ r: i, c: 1 })], ln = vul[i][21];
+      if (id) id.l = { Target: ln };
     }
-    const map = new Map(), list = [...ids.keys()];
-    const kevP = loadKev().catch(() => null);
-    await pool(list, 10, async vid => {
-      const v = await osvVuln(vid); if (!v) return;
-      for (const dp of ids.get(vid)) {
-        let info = dp;
-        if (dp.purl) { const m = dp.purl.match(/^pkg:([^/]+)\/(.+?)@([^?#]+)/); info = { n: dec(m?.[2] || '').replace('/', m?.[1] === 'maven' ? ':' : '/'), v: dec(m?.[3] || ''), e: '' }; }
-        addOsv(map, v, info);
-      }
-    }, (d, n) => setProg(my, `취약점 상세 ${d}/${n}`));
-    const items = [...map.values()];
-    await Promise.allSettled([kevP, loadEpss(items.filter(i => i.cve).map(i => i.cve))]);
-    if (my !== navId) return;
-    lastFile = { name: f.name, deps: deps.length, items };
-    renderFile(my);
-  } catch (e) { if (my === navId) view.innerHTML += `<p class="err">${esc(e.message)}</p>`; }
+    const info = [['VulnLens 점검 결과'], [], ['제목', title], ['점검 시각', at.toLocaleString('ko-KR')], ['KEV 카탈로그', kevMeta?.ver || ''], [],
+      ['우선순위', '기준'], ['긴급', `CISA KEV 등재, EPSS ≥ ${cfg.tCrit}, 또는 SSVC 실제 악용(active)`], ['높음', `CVSS ≥ 9.0, EPSS ≥ ${cfg.tHigh}, 또는 SSVC PoC 공개+자동화 가능`],
+      ['보통', 'CVSS 7.0~8.9'], ['낮음', '그 외'], [], ['CVSS', '여러 출처(CNA, CISA ADP, OSV·GHSA) 중 가장 높은 점수. NVD 점수는 앱 상세 화면에서 확인'],
+      ['데이터', 'OSV.dev, CVE.org(cvelistV5), CISA KEV, CISA Vulnrichment, FIRST EPSS, deps.dev'], ['주의', '판단 보조 자료입니다. 조치 전에 원문을 확인하세요.']];
+    const wsI = X.utils.aoa_to_sheet(info); wsI['!cols'] = [{ wch: 14 }, { wch: 90 }];
+    const wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, wsL, '라이브러리별');
+    X.utils.book_append_sheet(wb, wsV, '취약점별');
+    X.utils.book_append_sheet(wb, wsI, '기준');
+    const d = at, p = n => String(n).padStart(2, '0');
+    const fname = `VulnLens_${title.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.xlsx`;
+    X.writeFile(wb, fname, { compression: true });
+    btn.textContent = '다운로드됨';
+  } catch (e) { btn.textContent = '실패: ' + e.message; }
+  finally { btn.disabled = false; setTimeout(() => { btn.textContent = old; }, 2500); }
 }
-function renderFile(my) {
-  const { name, deps, items } = lastFile;
-  mountList(my, items, `<h1 style="overflow-wrap:anywhere">${esc(name)}</h1><p class="mute">의존성 ${deps}개 중 취약 패키지 ${new Set(items.flatMap(i => i.pkgs.map(p => p.label))).size}개 · 취약점 ${items.length}건</p>`, {
-    showPkg: true,
-    extra: its => its.length ? `<button class="chip" id="csv">CSV 복사</button>` : ''
-  });
-  $('#res').addEventListener('click', async e => {
-    if (e.target.id !== 'csv') return;
-    const q = s => '"' + String(s ?? '').replace(/"/g, '""') + '"';
-    const csv = ['우선순위,ID,KEV,EPSS,CVSS,패키지,수정버전,요약', ...items.map(i => [PRI[i.p].k, i.key, i.kev ? 'Y' : '', i.epss ? i.epss.e : '', i.best?.score ?? '', i.pkgs.map(p => p.label).join(' '), i.pkgs.map(p => p.fix || '').join(' '), i.summary].map(q).join(','))].join('\n');
-    try { await navigator.clipboard.writeText(csv); e.target.textContent = '복사됨'; } catch { e.target.textContent = '복사 실패'; }
-  });
+async function copyCsv(btn) {
+  const { vul } = exportTables();
+  const q = s => '"' + String(s ?? '').replace(/"/g, '""') + '"';
+  try { await navigator.clipboard.writeText(vul.map(r => r.map(q).join(',')).join('\n')); btn.textContent = '복사됨'; }
+  catch { btn.textContent = '복사 실패'; }
+}
+
+/* 입력 화면 */
+const BULK_EX = `lodash 4.17.20
+requests==2.19.0
+org.apache.logging.log4j:log4j-core:2.14.1
+express@4.17.1
+com.fasterxml.jackson.core	jackson-databind	2.9.10
+golang.org/x/net v0.10.0
+openssl 3.0.2
+CVE-2024-3094`;
+function showBulkInput() {
+  view.innerHTML = `
+    <h1>목록 한꺼번에 점검</h1>
+    <p class="mute">라이브러리 이름을 붙여 넣거나 엑셀을 올리면 생태계를 알아서 찾아서 표로 정리합니다. 결과는 엑셀로 내려받을 수 있습니다.</p>
+    <label for="bulkTxt" class="sr">라이브러리 목록</label>
+    <textarea id="bulkTxt" rows="9" spellcheck="false" placeholder="한 줄에 하나씩 넣으세요. 예) lodash 4.17.20 · requests==2.19.0 · 엑셀에서 복사한 표"></textarea>
+    <div class="row" style="margin-top:8px"><button class="primary" id="bulkGo" style="flex:1">점검 시작</button>
+      <label class="file">엑셀·파일 올리기<input id="bulkFile" type="file" accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.tsv,.txt,.json,.xml,.lock,.mod,.cdx,.spdx,.in"></label></div>
+    <div class="chips"><button class="chip" id="bulkEx">예시 넣기</button><button class="chip" id="bulkClr">지우기</button></div>
+    <div id="bulkPrev"></div>
+    <details class="box"><summary><b>지원하는 입력</b></summary>
+      <ul class="reasons">
+        <li>한 줄에 하나: <code>이름 버전</code>, <code>이름@버전</code>, <code>이름==버전</code>, <code>group:artifact:version</code>, purl, CVE-ID</li>
+        <li>엑셀에서 복사한 표(탭 구분)나 CSV. "이름·라이브러리·패키지", "버전", "생태계·언어", "groupId" 같은 머리글을 알아서 찾습니다</li>
+        <li>파일: 엑셀(.xlsx/.xls), CSV, 텍스트, CycloneDX·SPDX, package-lock.json, package.json, composer.json, requirements.txt, go.mod, Cargo.lock, poetry.lock, Gemfile.lock, pom.xml</li>
+        <li>생태계를 적지 않으면 OSV와 deps.dev로 실제로 있는 곳을 찾습니다. 위쪽 선택 상자에서 생태계를 고르면 그 생태계로만 조회합니다</li>
+      </ul></details>`;
+  const ta = $('#bulkTxt');
+  ta.value = store.get('bulkDraft', '');
+  let tm;
+  const preview = () => {
+    store.set('bulkDraft', ta.value);
+    const en = rowsToEntries(textToRows(ta.value));
+    $('#bulkPrev').innerHTML = ta.value.trim() ? `<p class="hint">인식된 항목 ${en.length}개${en.length > 8 ? ' (앞 8개 미리 보기)' : ''}</p>
+      ${en.length ? `<table class="stack"><thead><tr><th>이름</th><th>버전</th><th>생태계</th></tr></thead><tbody>${en.slice(0, 8).map(e => `<tr><td>${esc(e.cve || e.purl || e.n)}</td><td>${esc(e.v || (e.cve || e.purl ? '' : '미지정'))}</td><td>${esc(e.cve ? 'CVE' : e.purl ? 'purl' : e.e || '자동')}</td></tr>`).join('')}</tbody></table>` : ''}` : '';
+  };
+  ta.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(preview, 250); });
+  preview();
+  $('#bulkEx').onclick = () => { ta.value = BULK_EX; preview(); };
+  $('#bulkClr').onclick = () => { ta.value = ''; preview(); ta.focus(); };
+  $('#bulkGo').onclick = () => {
+    const en = rowsToEntries(textToRows(ta.value));
+    if (!en.length) { $('#bulkPrev').innerHTML = '<p class="err">인식된 항목이 없습니다. 한 줄에 라이브러리 하나씩 넣어 주세요.</p>'; return; }
+    runBulk('붙여 넣은 목록', en, $('#eco').value);
+  };
+  $('#bulkFile').addEventListener('change', e => { const f = e.target.files[0]; if (f) runFileBulk(f); e.target.value = ''; });
+  ta.addEventListener('dragover', e => e.preventDefault());
+  ta.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) { e.preventDefault(); runFileBulk(f); } });
+}
+async function runFileBulk(f) {
+  navId++; const my = navId;
+  view.innerHTML = `<h1 style="overflow-wrap:anywhere">${esc(f.name)}</h1>` + loading('파일을 읽는 중…');
+  try {
+    const en = await fileToEntries(f);
+    if (my !== navId) return;
+    if (!en.length) { view.innerHTML = `<h1 style="overflow-wrap:anywhere">${esc(f.name)}</h1><div class="box">라이브러리 목록을 찾지 못했습니다.<p class="hint">엑셀이라면 첫 행에 "라이브러리명", "버전" 같은 머리글을 두거나, 첫 열에 이름, 둘째 열에 버전을 넣어 주세요.</p><a href="#b"><button>돌아가기</button></a></div>`; return; }
+    runBulk(f.name, en, $('#eco').value);
+  } catch (e) { if (my === navId) view.insertAdjacentHTML('beforeend', `<p class="err">파일을 읽지 못했습니다: ${esc(e.message)}</p>`); }
 }
 
 /* ---------- 검색 입력 ---------- */
@@ -654,7 +1045,6 @@ $('#search').addEventListener('submit', e => {
   if (location.hash === h) route(); else location.hash = h;
 });
 $('#eco').addEventListener('change', () => store.set('eco', $('#eco').value));
-$('#file').addEventListener('change', e => { const f = e.target.files[0]; if (f) runFile(f); e.target.value = ''; });
 
 /* ---------- 설정 ---------- */
 const dlg = $('#settings');
@@ -676,7 +1066,8 @@ function route() {
   else if (r === 'purl') { $('#q').value = dec(rest.join('/')); showPurl(dec(rest.join('/'))); }
   else if (r === 'nvd') { $('#q').value = dec(rest.join('/')); showNvd(dec(rest.join('/'))); }
   else if (r === 'w') showWatch();
-  else if (r === 'f' && lastFile) renderFile(navId);
+  else if (r === 'b') showBulkInput();
+  else if (r === 'r') lastBulk ? renderBulk(navId) : showBulkInput();
   else showHome();
   window.scrollTo(0, 0);
 }
