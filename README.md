@@ -5,7 +5,7 @@
 ## 기능
 - **패키지 조회**: `lodash 4.17.20`, `requests==2.19.0`, `@scope/pkg@1.0.0`, `org.group:artifact 1.2.3`(Maven), purl(`pkg:npm/lodash@4.17.20`)
 - **취약점 ID 조회**: `CVE-…`, `GHSA-…`, `PYSEC-…`, `GO-…`, `RUSTSEC-…` 등
-- **NVD 키워드 검색**: OpenSSL, nginx처럼 패키지 생태계 밖의 제품
+- **NVD 제품(CPE) 조회**: SQLite, OpenSSL, nginx, Tomcat처럼 패키지 저장소에 없는 C/C++·서버 소프트웨어는 NVD의 CPE 영향 버전 범위와 입력 버전을 직접 비교 (자주 쓰는 약 90개 제품은 내장 매핑, 그 외는 NVD CPE 사전에서 찾음). 키워드 검색은 보조 수단
 - **목록 한꺼번에 점검** (`#b`): 라이브러리 목록을 붙여 넣거나 엑셀(.xlsx/.xls)·CSV·lock·SBOM 파일을 올리면
   - 생태계를 자동으로 찾음: OSV에서 후보 생태계 전체를 한 번에 조회하고, 여러 곳에서 같은 이름이 나오면 deps.dev로 실제 버전이 있는 곳과 목록의 다수 생태계를 기준으로 고름
   - Maven은 artifactId만 적어도 흔한 라이브러리(spring, jackson, log4j, commons 등)의 groupId를 추정

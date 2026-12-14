@@ -35,7 +35,7 @@ const ECOS = [
   ['Hackage', 'Hackage (Haskell)'], ['CRAN', 'CRAN (R)'], ['SwiftURL', 'Swift'], ['GitHub Actions', 'GitHub Actions'],
   ['Linux', 'Linux 커널'], ['Debian', 'Debian 패키지'], ['Ubuntu', 'Ubuntu 패키지'], ['Alpine', 'Alpine 패키지'],
   ['Red Hat', 'Red Hat 패키지'], ['Rocky Linux', 'Rocky Linux 패키지'], ['AlmaLinux', 'AlmaLinux 패키지'],
-  ['nvd', 'NVD 키워드 (OpenSSL·nginx 등 기타 제품)']
+  ['nvd', 'NVD 제품 (SQLite·OpenSSL 등 C/C++·서버)']
 ];
 $('#eco').innerHTML = ECOS.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
 $('#eco').value = store.get('eco', 'auto');
@@ -156,9 +156,21 @@ function parseCve(rec) {
 }
 
 /* NVD API 2.0 */
+/* NVD 호출 간격 조절: 키가 없으면 30초에 5회 제한이라 6.5초 간격, 키가 있으면 0.7초 */
+let nvdLast = 0, nvdChain = Promise.resolve();
+function nvdSlot() {
+  const p = nvdChain.then(async () => { const w = nvdLast + (cfg.nvdKey ? 700 : 6500) - Date.now(); if (w > 0) await new Promise(r => setTimeout(r, w)); nvdLast = Date.now(); });
+  nvdChain = p.catch(() => {});
+  return p;
+}
 async function nvdGet(url) {
-  if (cfg.nvdKey) { try { return await getJson(url, { headers: { apiKey: cfg.nvdKey } }); } catch {} }
-  return getJson(url);
+  for (let t = 0; t < 2; t++) {
+    await nvdSlot();
+    try {
+      if (cfg.nvdKey) { try { return await getJson(url, { headers: { apiKey: cfg.nvdKey } }, 60000); } catch {} }
+      return await getJson(url, {}, 60000);
+    } catch (e) { if (t || !/ 40[34]| 429| 50\d/.test(e.message)) throw e; nvdLast = Date.now() + 4000; }
+  }
 }
 function nvdScores(c) {
   const s = [], M = c.metrics || {};
@@ -176,6 +188,96 @@ async function loadNvd(id) {
     cpes.push({ vendor: p[3], product: p[4], ver: rng || (p[5] === '*' ? '전체' : p[5]) });
   }
   return { status: c.vulnStatus, scores: nvdScores(c), cpes: [...new Map(cpes.map(x => [x.vendor + x.product + x.ver, x])).values()].slice(0, 40), desc: (c.descriptions || []).find(x => x.lang === 'en')?.value || '' };
+}
+
+/* ---------- NVD 제품(CPE) 기준 조회: 패키지 저장소에 없는 C/C++·서버 소프트웨어용 ---------- */
+const NVD = 'https://services.nvd.nist.gov/rest/json/';
+const CPE_MAP = {
+  sqlite: ['sqlite:sqlite'], sqlite3: ['sqlite:sqlite'], openssl: ['openssl:openssl'], libssl: ['openssl:openssl'], nginx: ['f5:nginx', 'nginx:nginx'],
+  tomcat: ['apache:tomcat'], 'apache tomcat': ['apache:tomcat'], httpd: ['apache:http_server'], apache: ['apache:http_server'], 'apache httpd': ['apache:http_server'], 'apache http server': ['apache:http_server'],
+  curl: ['haxx:curl', 'haxx:libcurl'], libcurl: ['haxx:libcurl', 'haxx:curl'], zlib: ['zlib:zlib'], openssh: ['openbsd:openssh'], glibc: ['gnu:glibc'], bash: ['gnu:bash'],
+  busybox: ['busybox:busybox'], ffmpeg: ['ffmpeg:ffmpeg'], imagemagick: ['imagemagick:imagemagick'], libxml2: ['xmlsoft:libxml2'], libpng: ['libpng:libpng'], libjpeg: ['ijg:libjpeg'],
+  'libjpeg-turbo': ['libjpeg-turbo:libjpeg-turbo'], expat: ['libexpat_project:libexpat'], libexpat: ['libexpat_project:libexpat'], pcre: ['pcre:pcre'], pcre2: ['pcre:pcre2'],
+  sudo: ['sudo_project:sudo'], samba: ['samba:samba'], haproxy: ['haproxy:haproxy'], squid: ['squid-cache:squid'], vim: ['vim:vim'], wget: ['gnu:wget'], gnutls: ['gnu:gnutls'],
+  xz: ['tukaani:xz'], 'xz-utils': ['tukaani:xz'], systemd: ['systemd_project:systemd'], openjdk: ['oracle:openjdk'], jdk: ['oracle:jdk'], jre: ['oracle:jre'],
+  linux: ['linux:linux_kernel'], kernel: ['linux:linux_kernel'], 'linux kernel': ['linux:linux_kernel'], nodejs: ['nodejs:node.js'], 'node.js': ['nodejs:node.js'], php: ['php:php'],
+  mysql: ['oracle:mysql'], mariadb: ['mariadb:mariadb'], postgresql: ['postgresql:postgresql'], bind: ['isc:bind'], bind9: ['isc:bind'], ntp: ['ntp:ntp'], exim: ['exim:exim'],
+  postfix: ['postfix:postfix'], 'apache struts': ['apache:struts'], struts: ['apache:struts'], jenkins: ['jenkins:jenkins'], git: ['git-scm:git'], libtiff: ['libtiff:libtiff'],
+  freetype: ['freetype:freetype'], libwebp: ['webmproject:libwebp'], giflib: ['giflib_project:giflib'], libssh: ['libssh:libssh'], libssh2: ['libssh2:libssh2'], 'c-ares': ['c-ares:c-ares'],
+  nghttp2: ['nghttp2:nghttp2'], 'mbed tls': ['arm:mbed_tls'], mbedtls: ['arm:mbed_tls'], wolfssl: ['wolfssl:wolfssl'], libarchive: ['libarchive:libarchive'], tar: ['gnu:tar'],
+  coreutils: ['gnu:coreutils'], iis: ['microsoft:internet_information_services'], 'apache kafka': ['apache:kafka'], elasticsearch: ['elastic:elasticsearch'],
+  kibana: ['elastic:kibana'], grafana: ['grafana:grafana'], 'apache activemq': ['apache:activemq'], openvpn: ['openvpn:openvpn'],
+  dnsmasq: ['thekelleys:dnsmasq'], lighttpd: ['lighttpd:lighttpd'], memcached: ['memcached:memcached'], redis: ['redis:redis'], mongodb: ['mongodb:mongodb']
+};
+const normName = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+const cpeKnown = n => !!CPE_MAP[normName(n)];
+const cpeCache = new Map(Object.entries(store.get('cpemap', {})));
+async function findCpe(name) {
+  const k = normName(name);
+  if (CPE_MAP[k]) return CPE_MAP[k];
+  if (cpeCache.has(k)) return cpeCache.get(k);
+  const d = await nvdGet(NVD + 'cpes/2.0?keywordSearch=' + enc(k) + '&resultsPerPage=500');
+  const cnt = new Map();
+  for (const p of d?.products || []) { const s = p.cpe.cpeName.split(':'); const vp = s[3] + ':' + s[4]; cnt.set(vp, (cnt.get(vp) || 0) + 1); }
+  const want = k.replace(/[\s.\-]+/g, '_');
+  const prods = [...cnt.entries()].sort((x, y) => y[1] - x[1]);
+  let hit = prods.filter(([vp]) => vp.split(':')[1].replace(/[\s.\-]+/g, '_') === want);
+  if (!hit.length && prods.length && prods[0][1] >= 0.6 * [...cnt.values()].reduce((x, y) => x + y, 0)) hit = [prods[0]];
+  const res = hit.slice(0, 2).map(x => x[0]);
+  cpeCache.set(k, res); store.set('cpemap', Object.fromEntries(cpeCache));
+  return res;
+}
+/* 이 CVE가 vendor:product 의 해당 버전에 영향을 주는지: NVD 설정의 버전 범위를 직접 비교 */
+function cpeAffects(c, vp, ver) {
+  let hit = false; const fixes = [];
+  for (const cf of c.configurations || []) for (const n of cf.nodes || []) for (const m of n.cpeMatch || []) {
+    if (!m.vulnerable) continue;
+    const p = m.criteria.split(':'); if (p[3] + ':' + p[4] !== vp) continue;
+    let ok = true;
+    if (ver) {
+      if (p[5] !== '*' && p[5] !== '-') ok = cmpVer(ver, p[5]) === 0;
+      else {
+        if (m.versionStartIncluding && cmpVer(ver, m.versionStartIncluding) < 0) ok = false;
+        if (m.versionStartExcluding && cmpVer(ver, m.versionStartExcluding) <= 0) ok = false;
+        if (m.versionEndIncluding && cmpVer(ver, m.versionEndIncluding) > 0) ok = false;
+        if (m.versionEndExcluding && cmpVer(ver, m.versionEndExcluding) >= 0) ok = false;
+      }
+    }
+    if (ok) { hit = true; if (m.versionEndExcluding) fixes.push(m.versionEndExcluding); }
+  }
+  if (!hit) return null;
+  fixes.sort(cmpVer);
+  return { fix: (ver ? fixes.find(f => cmpVer(f, ver) > 0) : fixes[fixes.length - 1]) || '' };
+}
+async function nvdByCpe(vps, ver, onProg) {
+  const out = new Map(); let truncated = false;
+  for (const vp of vps) {
+    let start = 0, total = 1, page = 0;
+    while (start < total) {
+      if (++page > 10) { truncated = true; break; }
+      onProg && onProg(`NVD에서 ${vp} 취약점 목록 받는 중${start ? ` ${start}/${total}` : ''}… (API 키가 없으면 요청마다 몇 초씩 기다립니다)`);
+      const d = await nvdGet(`${NVD}cves/2.0?virtualMatchString=${enc('cpe:2.3:*:' + vp)}&resultsPerPage=2000&startIndex=${start}`);
+      total = d?.totalResults || 0;
+      for (const { cve: c } of d?.vulnerabilities || []) {
+        const r = cpeAffects(c, vp, ver); if (!r) continue;
+        const ex = out.get(c.id);
+        if (!ex) out.set(c.id, { c, fix: r.fix, vp }); else if (r.fix && (!ex.fix || cmpVer(r.fix, ex.fix) > 0)) ex.fix = r.fix;
+      }
+      start += 2000;
+    }
+  }
+  return { list: [...out.values()], truncated };
+}
+const labelOf = i => i.n + (i.v ? '@' + i.v : '');
+function addNvd(map, c, info, fix) {
+  let it = map.get(c.id);
+  if (!it) map.set(c.id, it = { key: c.id, cve: c.id, ids: [c.id], summary: '', scores: [], ghsaSev: '', pkgs: [], ecos: new Set() });
+  it.summary = it.summary || ((c.descriptions || []).find(x => x.lang === 'en')?.value || '').slice(0, 220);
+  it.nvd = it.nvd || { status: c.vulnStatus, scores: nvdScores(c) };
+  const label = labelOf(info);
+  if (!it.pkgs.some(p => p.label === label)) it.pkgs.push({ label, n: info.n, v: info.v, e: 'NVD', fix });
+  it.ecos.add('NVD');
+  return it;
 }
 
 /* ---------- CVSS 3.x 계산 (OSV는 벡터만 제공) ---------- */
@@ -196,12 +298,20 @@ function cvss3(vec) {
 
 /* ---------- 버전 비교 / 수정 버전 ---------- */
 function cmpVer(a, b) {
+  // 1.1.1k > 1.1.1 (OpenSSL식 문자 접미사), 2.0.0rc1 < 2.0.0 (사전 배포)
+  const PRE = /^(a\d|b\d|alpha|beta|rc|cr|pre|preview|dev|snapshot|m\d|ea)/i;
+  const seg = s => { const m = String(s).match(/^(\d*)(.*)$/); return [m[1] === '' ? -1 : +m[1], m[2]]; };
   const A = String(a).replace(/^v/, '').split(/[.\-+_:~]/), B = String(b).replace(/^v/, '').split(/[.\-+_:~]/);
   for (let i = 0; i < Math.max(A.length, B.length); i++) {
-    const x = A[i] ?? '0', y = B[i] ?? '0', nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
-    if (nx && ny) { const d = +x - +y; if (d) return d; }
-    else if (nx !== ny) return nx ? 1 : -1;
-    else if (x !== y) return x < y ? -1 : 1;
+    const x = A[i] ?? '', y = B[i] ?? '';
+    if (x === y) continue;
+    if (x === '' || y === '') { const t = x || y; if (/^0+$/.test(t)) continue; const longer = PRE.test(t) ? -1 : 1; return y === '' ? longer : -longer; }
+    const [nx, sx] = seg(x), [ny, sy] = seg(y);
+    if (nx !== ny) return nx - ny;
+    if (sx === sy) continue;
+    if (!sx) return PRE.test(sy) ? 1 : -1;
+    if (!sy) return PRE.test(sx) ? -1 : 1;
+    return sx < sy ? -1 : 1;
   }
   return 0;
 }
@@ -316,8 +426,8 @@ function mountList(my, items, head, opts = {}) {
   view.innerHTML = head + '<div id="res"></div><p class="prog" id="prog"></p>';
   $('#res').addEventListener('click', e => { const b = e.target.closest('[data-f]'); if (!b) return; filter = filter === +b.dataset.f ? null : +b.dataset.f; draw(); });
   draw();
-  const cves = items.filter(it => it.cve);
-  if (!cves.length) return;
+  const cves = items.filter(it => it.cve && !(opts.lite && it.nvd));
+  if (!cves.length) { setProg(my, ''); return; }
   let last = 0;
   setProg(my, `CVE.org·CISA 점수 수집 중 0/${cves.length}`);
   pool(cves, 8, async it => { it.rec = await loadCveRec(it.cve); }, (d, n) => {
@@ -355,9 +465,10 @@ function addRecent(l, h) {
 }
 async function showPkg(eco, name, ver) {
   const my = navId;
-  if (eco === 'nvd') return showNvd(name + (ver ? ' ' + ver : ''));
+  if (eco === 'nvd') return showCpe(name, ver, '');
   const ecos = eco === 'auto' ? autoEcos(name) : [eco];
   addRecent(name + (ver ? ' ' + ver : ''), location.hash);
+  if (eco === 'auto' && (cpeKnown(name) || /\s/.test(name))) return showCpe(name, ver, '');
   view.innerHTML = loading(`${ecos.join(', ')}에서 ${name} ${ver} 조회 중…`);
   const kevP = loadKev().catch(() => null);
   const res = await Promise.allSettled(ecos.map(e => osvQuery({ package: { name, ecosystem: e }, ...(ver ? { version: ver } : {}) }).then(v => ({ e, v }))));
@@ -377,6 +488,7 @@ async function showPkg(eco, name, ver) {
     <div class="chips"><span class="tag">${esc(ecoTxt)}</span>${ver ? '' : '<span class="tag warn">버전 미지정: 과거 전체 취약점</span>'}
       <button class="chip star" id="star" aria-pressed="${starred}">${starred ? '★ 관심 패키지' : '☆ 관심 등록'}</button></div>
     ${errs.length ? `<p class="err">일부 조회 실패: ${esc(errs.join(' / '))}</p>` : ''}`;
+  if (!items.length && !errs.length && eco === 'auto') return showCpe(name, ver, `패키지 저장소(${ecoTxt})에서 찾지 못해 NVD 제품 정보로 찾았습니다.`);
   if (!items.length) {
     view.innerHTML = head + `<div class="box"><b>${errs.length ? '조회하지 못했습니다' : '알려진 취약점이 없습니다'}</b>
       <p class="mute">${esc(ecoTxt)} 기준입니다. 이름 표기(예: Maven은 <code>groupId:artifactId</code>)나 생태계 선택을 확인하세요. OpenSSL·nginx 같은 C/C++ 제품은 NVD 키워드 검색이 더 잘 맞습니다.</p>
@@ -411,6 +523,36 @@ async function showPurl(purl) {
     if (!items.length) { view.innerHTML = `<h1>${esc(purl)}</h1><div class="box">알려진 취약점이 없습니다.</div>`; return; }
     mountList(my, items, `<h1 style="overflow-wrap:anywhere">${esc(purl)}</h1>`);
   } catch (e) { if (my === navId) view.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+/* ---------- 화면: NVD 제품(CPE) 기준 ---------- */
+async function showCpe(name, ver, why) {
+  const my = navId;
+  view.innerHTML = `<h1>${esc(name)} ${esc(ver)}</h1>` + loading('NVD 제품 사전(CPE)에서 찾는 중…');
+  try {
+    const vps = await findCpe(name);
+    if (my !== navId) return;
+    if (!vps.length) return showNvd(name);
+    const { list, truncated } = await nvdByCpe(vps, ver, m => setProg(my, m));
+    if (my !== navId) return;
+    const map = new Map();
+    for (const x of list) addNvd(map, x.c, { n: name, v: ver }, x.fix);
+    const items = [...map.values()];
+    setProg(my, 'KEV·EPSS 확인 중…');
+    await Promise.allSettled([loadKev(), loadEpss(items.map(i => i.cve))]);
+    if (my !== navId) return;
+    const head = `<h1>${esc(name)} ${esc(ver)}</h1>
+      <div class="chips"><span class="tag">NVD 제품: ${esc(vps.join(', '))}</span>${ver ? '' : '<span class="tag warn">버전 미지정: 과거 전체 취약점</span>'}</div>
+      <p class="hint">${why ? esc(why) + ' ' : ''}NVD에 등록된 영향 버전 범위와 입력한 버전을 직접 비교했습니다. NVD 분석이 아직 안 된 최신 CVE는 빠질 수 있습니다.${truncated ? ' 결과가 많아 일부만 받았습니다.' : ''}</p>`;
+    if (!items.length) { view.innerHTML = head + `<div class="box"><b>해당 버전에 영향을 주는 CVE가 NVD에 없습니다</b><p class="mute"><a href="#nvd/${enc(name)}">NVD 키워드 검색으로 보기</a></p></div>`; return; }
+    mountList(my, items, head, {
+      lite: items.length > 150,
+      extra: its => {
+        const fx = its.flatMap(i => i.pkgs.map(p => p.fix)).filter(Boolean).sort(cmpVer);
+        return ver && fx.length ? `<div class="fix"><b>${esc(fx[fx.length - 1])} 이상</b>으로 올리면 NVD에 수정 버전이 적힌 취약점이 모두 해결됩니다.</div>` : '';
+      }
+    });
+  } catch (e) { if (my === navId) view.insertAdjacentHTML('beforeend', `<p class="err">NVD 조회 실패: ${esc(e.message)}. 잠시 뒤 다시 시도하거나 설정에서 NVD API 키를 넣어 주세요.</p>`); }
 }
 
 /* ---------- 화면: NVD 키워드 ---------- */
@@ -747,7 +889,6 @@ function pkgInfo(r) {
   if (r.purl) { const m = r.purl.match(/^pkg:([^/]+)\/(.+?)(?:@([^?#]+))?(?:[?#].*)?$/) || []; return { n: dec(m[2] || '').replace('/', m[1] === 'maven' ? ':' : '/'), v: dec(m[3] || ''), e: '' }; }
   return { n: r.n, v: r.v, e: r.eco };
 }
-const labelOf = i => i.n + (i.v ? '@' + i.v : '');
 
 const nameFor = (r, eco) => eco === 'Maven' && r.mvn ? r.mvn : r.n;
 let lastBulk = null;
@@ -785,7 +926,7 @@ async function runBulk(title, entries, defEco) {
     for (const r of rows) {
       if (r.cve) { r.eco = 'CVE'; continue; }
       if (r.purl) { r.eco = r.purl.slice(4).split('/')[0]; continue; }
-      if (r.native) { r.status = 'unknown'; r.note = 'OS·서버 소프트웨어로 보여 NVD 검색으로 확인하세요'; continue; }
+      if (r.native) { r.status = 'unknown'; r.note = 'OS·서버 소프트웨어'; continue; }
       const hk = Object.keys(r.hits);
       if (hk.length === 1) r.eco = hk[0];
       else if (hk.length > 1) amb.push(r);
@@ -828,6 +969,22 @@ async function runBulk(title, entries, defEco) {
       if (!map.has(r.cve)) map.set(r.cve, { key: r.cve, cve: r.cve, ids: [r.cve], summary: '', scores: [], ghsaSev: '', pkgs: [], ecos: new Set() });
       r.keys = [r.cve]; r.n = r.cve; r.label = '';
     }
+    /* 4) 패키지 저장소에 없는 항목(OS·서버 소프트웨어 등): NVD 제품(CPE) 기준으로 버전 범위 비교 */
+    const unk = rows.filter(r => r.status === 'unknown' && r.n);
+    for (let k = 0; k < unk.length; k++) {
+      const r = unk[k];
+      if (my !== navId) return;
+      setProg(my, `NVD 제품 정보로 조회 ${k + 1}/${unk.length}: ${r.n} (API 키가 없으면 항목마다 10초 안팎 걸립니다)`);
+      try {
+        const vps = await findCpe(r.n);
+        if (!vps.length) { r.note = 'NVD 제품 사전에서도 찾지 못함'; continue; }
+        const { list } = await nvdByCpe(vps, r.v);
+        const info = { n: r.n, v: r.v };
+        r.label = labelOf(info); r.eco = 'NVD'; r.status = ''; r.cpe = vps;
+        r.note = 'NVD 제품 ' + vps.join(', ') + ' 기준 (버전 범위 비교)';
+        for (const x of list) { const it = addNvd(map, x.c, info, x.fix); if (!r.keys.includes(it.key)) r.keys.push(it.key); }
+      } catch (e) { r.note = 'NVD 조회 실패: ' + e.message; }
+    }
     for (const r of rows) {
       if (r.purl && !r.n) { const i = pkgInfo(r); r.n = i.n || r.purl; r.v = i.v; }
       if (!r.label) r.label = r.cve ? '' : labelOf(pkgInfo(r));
@@ -835,7 +992,7 @@ async function runBulk(title, entries, defEco) {
     const items = [...map.values()];
     setProg(my, 'KEV·EPSS 확인 중…');
     await Promise.allSettled([kevP, loadEpss(items.filter(i => i.cve).map(i => i.cve))]);
-    await pool(items.filter(i => i.cve), 12, async it => { it.rec = await loadCveRec(it.cve); }, (d, n) => setProg(my, `CVE.org·CISA 점수 ${d}/${n}`));
+    await pool(items.filter(i => i.cve && !(i.nvd && items.length > 300)), 12, async it => { it.rec = await loadCveRec(it.cve); }, (d, n) => setProg(my, `CVE.org·CISA 점수 ${d}/${n}`));
     if (my !== navId) return;
     items.forEach(assess);
     lastBulk = { title, rows, M: map, at: new Date() };
@@ -857,7 +1014,7 @@ function rowSum(r, M) {
 const rank = r => r.s.worst != null ? r.s.worst : r.status === 'unknown' ? 4 : 5;
 const stTxt = r => r.s.worst != null ? PRI[r.s.worst].k : r.status === 'unknown' ? '확인 불가' : '안전';
 const stCol = r => r.s.worst != null ? PRI[r.s.worst].c : r.status === 'unknown' ? 'var(--brown)' : '#2f855a';
-const rowHref = r => r.cve ? '#v/' + enc(r.cve) : r.purl ? '#purl/' + enc(r.purl) : r.status === 'unknown' ? '#nvd/' + enc(r.n + (r.v ? ' ' + r.v : '')) : `#p/${enc(r.eco)}/${enc(r.n)}/${enc(r.v)}`;
+const rowHref = r => r.cve ? '#v/' + enc(r.cve) : r.purl ? '#purl/' + enc(r.purl) : r.status === 'unknown' || r.eco === 'NVD' ? `#p/auto/${enc(r.n)}/${enc(r.v)}` : `#p/${enc(r.eco)}/${enc(r.n)}/${enc(r.v)}`;
 
 function renderBulk(my) {
   const { title, rows, M } = lastBulk;
@@ -876,7 +1033,7 @@ function renderBulk(my) {
     </div>
     <div class="chips" id="flt"></div>
     <div id="bt"></div>
-    <p class="hint">일괄 점검에는 NVD 점수를 넣지 않았습니다(호출 제한 때문). 항목을 누르면 NVD를 포함한 상세 정보를 볼 수 있습니다. "확인 불가"는 패키지 저장소에서 찾지 못한 이름으로, 누르면 NVD 키워드 검색으로 이어집니다.</p>`;
+    <p class="hint">일괄 점검에는 NVD 점수를 넣지 않았습니다(호출 제한 때문). 항목을 누르면 NVD를 포함한 상세 정보를 볼 수 있습니다. SQLite·OpenSSL처럼 패키지 저장소에 없는 소프트웨어는 NVD 제품 정보(CPE)의 버전 범위로 판정합니다. "확인 불가"는 어디에서도 찾지 못한 이름입니다.</p>`;
   const F = [['all', '전체'], ['vuln', '취약'], ['unknown', '확인 불가'], ['safe', '안전']];
   const draw = () => {
     if (my !== navId) return;
@@ -1037,7 +1194,6 @@ function parseInput(s) {
   else if (/\s/.test(s)) { const a = s.split(/\s+/); v = a.pop(); n = a.join(' '); if (!/\d/.test(v)) { n = s; v = ''; } }
   else { const i = s.lastIndexOf('@'); if (i > 0) { n = s.slice(0, i); v = s.slice(i + 1); } }
   const eco = $('#eco').value;
-  if (eco === 'nvd') return '#nvd/' + enc(s);
   return `#p/${enc(eco)}/${enc(n.trim())}/${enc(v.trim())}`;
 }
 $('#search').addEventListener('submit', e => {
