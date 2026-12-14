@@ -755,7 +755,7 @@ async function runBulk(title, entries, defEco) {
   navId++; const my = navId;
   if (location.hash !== '#r') history.pushState(null, '', '#r');
   const seen = new Map();
-  for (const e of entries) { const k = e.cve || e.purl || [e.e, e.n.toLowerCase(), e.v].join('|'); if (!seen.has(k)) seen.set(k, e); }
+  for (const e of entries) { const k = e.cve || e.purl || [e.e, String(e.n || '').toLowerCase(), e.v].join('|'); if (!seen.has(k)) seen.set(k, e); }
   const rows = [...seen.values()].map(e => ({ ...e, eco: '', cands: [], hits: {}, status: '', note: '', keys: [] }));
   view.innerHTML = `<h1 style="overflow-wrap:anywhere">${esc(title)}</h1>` + loading(`${rows.length}개 항목의 생태계를 확인하는 중…`);
   try {
@@ -828,7 +828,10 @@ async function runBulk(title, entries, defEco) {
       if (!map.has(r.cve)) map.set(r.cve, { key: r.cve, cve: r.cve, ids: [r.cve], summary: '', scores: [], ghsaSev: '', pkgs: [], ecos: new Set() });
       r.keys = [r.cve]; r.n = r.cve; r.label = '';
     }
-    for (const r of rows) if (!r.label) r.label = r.cve ? '' : labelOf(pkgInfo(r));
+    for (const r of rows) {
+      if (r.purl && !r.n) { const i = pkgInfo(r); r.n = i.n || r.purl; r.v = i.v; }
+      if (!r.label) r.label = r.cve ? '' : labelOf(pkgInfo(r));
+    }
     const items = [...map.values()];
     setProg(my, 'KEV·EPSS 확인 중…');
     await Promise.allSettled([kevP, loadEpss(items.filter(i => i.cve).map(i => i.cve))]);
@@ -859,7 +862,7 @@ const rowHref = r => r.cve ? '#v/' + enc(r.cve) : r.purl ? '#purl/' + enc(r.purl
 function renderBulk(my) {
   const { title, rows, M } = lastBulk;
   rows.forEach(r => { r.s = rowSum(r, M); });
-  rows.sort((a, b) => rank(a) - rank(b) || b.s.its.length - a.s.its.length || a.n.localeCompare(b.n));
+  rows.sort((a, b) => rank(a) - rank(b) || b.s.its.length - a.s.its.length || String(a.n || a.raw || '').localeCompare(String(b.n || b.raw || '')));
   const groups = { all: rows, vuln: rows.filter(r => r.s.its.length), unknown: rows.filter(r => r.status === 'unknown'), safe: rows.filter(r => !r.s.its.length && r.status !== 'unknown') };
   const items = sortItems([...M.values()]);
   let tab = 'lib', flt = groups.vuln.length ? 'vuln' : 'all';
