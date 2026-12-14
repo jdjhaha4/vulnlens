@@ -108,3 +108,4 @@ textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 table.lib td{vertical-align:top}
 details summary{cursor:pointer;min-height:32px}
 button:disabled{opacity:.6}
+.ver{white-space:nowrap}
