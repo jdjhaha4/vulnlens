@@ -5,6 +5,8 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc = encodeURIComponent, dec = s => { try { return decodeURIComponent(s || ''); } catch { return s || ''; } };
 const view = $('#view');
+/* 안드로이드 앱에서만 있는 연결 고리 (native.js). 웹에서는 null */
+const NAT = window.VLN || null;
 /* 모바일 표(.stack): 각 칸에 열 이름 붙이기 */
 const stackObs = new MutationObserver(() => {
   for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; }
@@ -12,7 +14,7 @@ const stackObs = new MutationObserver(() => {
 stackObs.observe(document.body, { childList: true, subtree: true });
 const store = {
   get(k, d) { try { const v = localStorage.getItem('vl.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('vl.' + k, JSON.stringify(v)); } catch {} },
+  set(k, v) { try { localStorage.setItem('vl.' + k, JSON.stringify(v)); } catch {} try { NAT?.onStore?.(k, v); } catch {} },
   del(k) { try { localStorage.removeItem('vl.' + k); } catch {} }
 };
 const cfg = Object.assign({ nvdKey: '', tCrit: 0.5, tHigh: 0.1 }, store.get('cfg', {}));
@@ -954,6 +956,17 @@ async function runBulk(title, entries, defEco) {
       if (r.eco === 'Maven' && r.mvn) { r.n = r.mvn; r.note = r.note || 'groupId 자동 추정: ' + r.mvn.split(':')[0]; }
       if (r.status === 'unknown' && (r.e === 'Maven' || defEco === 'Maven') && !r.n.includes(':')) r.note = 'Maven은 groupId:artifactId 형식으로 넣어 주세요';
     }
+    if (NAT?.mavenGroup) {
+      /* 어디에도 없거나, 다른 생태계에 같은 이름이 있지만 그 버전이 없는 경우(예: caffeine 2.8.0 → npm에는 없는 버전) */
+      const noVer = r => r.v && (r.note || '').startsWith('레지스트리에 이 버전이 없음');
+      const cand = rows.filter(r => (r.status === 'unknown' || noVer(r)) && !r.e && !r.native && r.n && !/[:/\s]/.test(r.n) && !cpeKnown(r.n));
+      await pool(cand, 4, async r => {
+        const ga = await NAT.mavenGroup(r.n, r.v); if (!ga) return;
+        const vs = await osvQuery({ package: { name: ga, ecosystem: 'Maven' }, ...(r.v ? { version: r.v } : {}) });
+        r.eco = 'Maven'; r.n = ga; r.status = ''; r.hits = { Maven: vs.map(v => v.id) };
+        r.note = 'groupId Maven Central 검색으로 추정: ' + ga.split(':')[0];
+      }, (d, n) => setProg(my, `Maven Central 검색 ${d}/${n}`));
+    }
     if (my !== navId) return;
     /* 3) 취약점 상세 */
     const owners = new Map();
@@ -996,6 +1009,7 @@ async function runBulk(title, entries, defEco) {
     if (my !== navId) return;
     items.forEach(assess);
     lastBulk = { title, rows, M: map, at: new Date() };
+    if (NAT?.beforeResults) { try { await NAT.beforeResults(); } catch {} if (my !== navId) return; }
     renderBulk(navId);
   } catch (e) { if (my === navId) view.insertAdjacentHTML('beforeend', `<p class="err">점검 실패: ${esc(e.message)}</p>`); }
 }
@@ -1112,8 +1126,8 @@ async function exportXlsx(btn) {
     X.utils.book_append_sheet(wb, wsI, '기준');
     const d = at, p = n => String(n).padStart(2, '0');
     const fname = `VulnLens_${title.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.xlsx`;
-    X.writeFile(wb, fname, { compression: true });
-    btn.textContent = '다운로드됨';
+    if (NAT?.saveFile) btn.textContent = await NAT.saveFile(fname, X.write(wb, { type: 'base64', bookType: 'xlsx', compression: true }), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') || '저장됨';
+    else { X.writeFile(wb, fname, { compression: true }); btn.textContent = '다운로드됨'; }
   } catch (e) { btn.textContent = '실패: ' + e.message; }
   finally { btn.disabled = false; setTimeout(() => { btn.textContent = old; }, 2500); }
 }
@@ -1207,7 +1221,7 @@ $('#eco').addEventListener('change', () => store.set('eco', $('#eco').value));
 
 /* ---------- 설정 ---------- */
 const dlg = $('#settings');
-$('#btnSettings').onclick = () => { $('#nvdKey').value = cfg.nvdKey; $('#tCrit').value = cfg.tCrit; $('#tHigh').value = cfg.tHigh; dlg.showModal(); };
+$('#btnSettings').onclick = () => { $('#nvdKey').value = cfg.nvdKey; $('#tCrit').value = cfg.tCrit; $('#tHigh').value = cfg.tHigh; try { NAT?.onSettings?.($('#natSet')); } catch {} dlg.showModal(); };
 $('#setForm').addEventListener('submit', () => {
   cfg.nvdKey = $('#nvdKey').value.trim();
   cfg.tCrit = Math.min(1, Math.max(0, +$('#tCrit').value || 0.5));
@@ -1229,11 +1243,13 @@ function route() {
   else if (r === 'r') lastBulk ? renderBulk(navId) : showBulkInput();
   else showHome();
   window.scrollTo(0, 0);
+  try { NAT?.onRoute?.(r || 'home'); } catch {}
 }
 addEventListener('hashchange', route);
+window.VL = { route, runFileBulk, autoEcos, qv, parseInput };
 route();
 
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+if (!NAT && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
   // 새 버전이 설치되어 이 페이지를 넘겨받으면 한 번만 새로고침
   let hadCtrl = !!navigator.serviceWorker.controller, reloaded = false;

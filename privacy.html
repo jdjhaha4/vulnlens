@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VulnLens 개인정보처리방침</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--ink:light-dark(#13242e,#e8f1f4);--mute:light-dark(#4d5d66,#a9bcc4);--line:light-dark(#d8ddd2,#2b3e48);--panel:light-dark(#fff,#132a35);--acc:#d6127e}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 18px 64px}
+h1{font-size:26px;line-height:1.3;margin:8px 0}
+h2{font-size:19px;margin:32px 0 8px;padding-top:8px;border-top:1px solid var(--line)}
+.meta{color:var(--mute);font-size:14px}
+.box{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--acc);border-radius:10px;padding:12px 16px;margin:16px 0}
+table{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0}
+th,td{border:1px solid var(--line);padding:8px;text-align:left;vertical-align:top}
+th{background:var(--panel)}
+.scroll{overflow-x:auto}
+a{color:inherit}
+li{margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>VulnLens 개인정보처리방침</h1>
+<p class="meta">시행일: 2026년 12월 15일 · 운영자: jjdev</p>
+
+<div class="box">
+<b>한눈에 보기</b>
+<ul>
+<li>VulnLens는 회원가입·로그인이 없고, 운영자 서버도 없습니다. 운영자는 이용자의 개인정보를 수집하지 않습니다.</li>
+<li>조회할 때 입력한 <b>패키지 이름·버전, CVE 번호</b>만 공개 취약점 데이터베이스(OSV.dev, NVD 등)에 보내 결과를 받아 옵니다.</li>
+<li>엑셀·SBOM 같은 파일을 올리거나 공유하면 <b>파일은 기기 안에서만 읽고</b>, 그 안의 라이브러리 이름·버전만 위 데이터베이스에 보냅니다. 파일 자체는 어디에도 전송되지 않습니다.</li>
+<li>관심 패키지, 최근 조회, 설정(NVD API 키 포함)은 <b>사용자 기기 안에만</b> 저장됩니다.</li>
+<li>안드로이드 앱은 무료 제공을 위해 Google AdMob 광고를 표시하며, 이 과정에서 Google이 광고 ID 등 기기 정보를 수집할 수 있습니다. 웹 버전에는 광고가 없습니다.</li>
+</ul>
+</div>
+
+<p>jjdev(이하 "운영자")는 Android 앱과 웹 서비스 「VulnLens」(이하 "서비스") 이용자의 개인정보를 중요하게 생각하며, 「개인정보 보호법」 등 관련 법령을 준수합니다. 이 방침은 서비스가 어떤 정보를 어떻게 다루는지 설명합니다.</p>
+
+<h2>1. 운영자가 수집하는 개인정보</h2>
+<p>운영자는 이용자의 개인정보를 직접 수집하거나 서버에 저장하지 않습니다. 서비스는 계정 없이 동작하며, 이용자가 입력한 정보는 운영자에게 전송되지 않습니다.</p>
+
+<h2>2. 기기 안에만 저장되는 정보</h2>
+<p>기능 제공을 위해 다음 정보가 이용자 기기(앱 전용 저장공간 또는 브라우저 저장소)에 저장됩니다.</p>
+<ul>
+<li>관심 패키지 목록(이름·버전·생태계), 최근 조회 기록(최대 8개), 목록 점검 입력 임시 저장본</li>
+<li>설정: NVD API 키(입력한 경우), 우선순위 기준값, 알림 켜짐 여부</li>
+<li>조회 결과 캐시: CISA KEV 목록, NVD 제품 이름 대응표</li>
+<li>앱 전용: 설치일, 목록 점검 횟수와 마지막 전면 광고 시각, "광고 없이 24시간" 종료 시각, 알림 비교용으로 마지막에 확인한 취약점 ID 목록</li>
+</ul>
+<p>저장된 정보는 앱을 삭제하거나 앱 데이터(브라우저의 사이트 데이터)를 지우면 함께 삭제됩니다. 앱은 Android 자동 백업을 사용하지 않습니다.</p>
+
+<h2>3. 외부 서비스로 전송되는 정보</h2>
+<div class="scroll"><table>
+<thead><tr><th>서비스</th><th>전송되는 정보</th><th>목적</th><th>시점</th></tr></thead>
+<tbody>
+<tr><td>OSV.dev (Google LLC)</td><td>패키지 이름·버전·생태계, 취약점 ID, IP 주소</td><td>패키지 취약점 조회</td><td>조회·목록 점검·알림 확인 시</td></tr>
+<tr><td>NVD (미국 NIST)</td><td>CVE 번호, 제품 이름·검색어, NVD API 키(입력한 경우), IP 주소</td><td>CVSS 점수·제품별 취약점 조회</td><td>조회 시</td></tr>
+<tr><td>CISA KEV·Vulnrichment, CVE.org (GitHub 저장소 경유, GitHub Inc.)</td><td>CVE 번호, IP 주소</td><td>실제 악용 여부·CISA 평가 확인</td><td>조회·알림 확인 시</td></tr>
+<tr><td>FIRST EPSS</td><td>CVE 번호, IP 주소</td><td>악용 가능성 점수 조회</td><td>조회 시</td></tr>
+<tr><td>deps.dev (Google LLC)</td><td>패키지 이름·버전·생태계, IP 주소</td><td>패키지가 어느 생태계에 있는지 확인</td><td>목록 점검 시</td></tr>
+<tr><td>Maven Central (Sonatype Inc., 앱 전용)</td><td>라이브러리 이름·버전, IP 주소</td><td>Java 라이브러리의 groupId 찾기</td><td>목록 점검 시</td></tr>
+<tr><td>Google Fonts, SheetJS CDN, GitHub Pages</td><td>IP 주소, 브라우저 정보</td><td>글꼴·엑셀 처리 도구·앱 설정값(광고 표시 여부 등) 받아 오기</td><td>실행·엑셀 처리 시</td></tr>
+<tr><td>Google AdMob (Google LLC, 앱 전용)</td><td>광고 ID, 기기 모델·OS 버전, IP 주소, 앱 정보, 광고 노출·클릭 기록 등</td><td>광고 표시, 광고 성과 측정, 부정 클릭 방지</td><td>화면 아래 배너, 목록 점검 결과 직전 전면 광고(하루 최대 1번), 이용자가 직접 고른 보상형 광고</td></tr>
+</tbody></table></div>
+<p>패키지 이름·버전과 CVE 번호는 개인을 식별하는 정보가 아니지만, 회사 내부 라이브러리 이름처럼 민감할 수 있는 이름은 조회하지 않는 것이 좋습니다. 각 서비스의 처리는 해당 서비스의 정책을 따릅니다: <a href="https://policies.google.com/privacy">Google 개인정보처리방침</a>, <a href="https://policies.google.com/technologies/partner-sites">Google 파트너 사이트에서의 데이터 사용</a>, <a href="https://www.nist.gov/privacy-policy">NIST 개인정보 정책</a>, <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub 개인정보 정책</a>.</p>
+
+<h2>4. 개인정보의 국외 이전</h2>
+<div class="scroll"><table>
+<tr><th>이전받는 자</th><td>Google LLC, 미국 NIST, GitHub Inc., FIRST, Sonatype Inc.</td></tr>
+<tr><th>이전 국가</th><td>미국 등 각 서비스가 서버를 운영하는 국가</td></tr>
+<tr><th>이전 일시·방법</th><td>조회·광고 표시·알림 확인 시 네트워크를 통해 전송</td></tr>
+<tr><th>이전 항목</th><td>3항에 기재된 항목</td></tr>
+<tr><th>이용 목적</th><td>취약점 정보 조회, 광고 제공 및 성과 측정</td></tr>
+<tr><th>보유·이용 기간</th><td>각 서비스의 개인정보처리방침에 따름</td></tr>
+</table></div>
+<p>국외 이전을 원하지 않으면 서비스 이용을 중단하거나 6항의 방법으로 맞춤 광고를 끌 수 있습니다.</p>
+
+<h2>5. 개인정보의 제3자 제공</h2>
+<p>운영자는 이용자의 개인정보를 보유하지 않으므로 제3자에게 제공하지 않습니다.</p>
+
+<h2>6. 광고 ID 및 맞춤 광고 설정 (앱)</h2>
+<ul>
+<li>Android: 설정 → Google → 광고(또는 설정 → 개인정보 보호 → 광고)에서 "광고 ID 재설정" 또는 "광고 ID 삭제"</li>
+<li>유럽경제지역(EEA)·영국 등 동의가 필요한 지역에서는 앱 실행 시 Google의 동의 화면이 표시되며, 앱 설정의 "광고 개인정보 설정"에서 언제든 바꿀 수 있습니다.</li>
+<li>앱 설정에서 광고 1편을 보면 24시간 동안 모든 광고가 나오지 않습니다.</li>
+</ul>
+
+<h2>7. 파일·공유·내보내기</h2>
+<p>이용자가 다른 앱에서 VulnLens로 파일이나 텍스트를 공유하거나 파일을 고르면, 앱은 그 파일만 기기 안에서 읽습니다. "엑셀 다운로드"를 누르면 결과 파일이 기기의 다운로드/VulnLens 폴더에 저장되고, "공유"를 누르면 이용자가 고른 앱으로 전달됩니다. "CSV 복사"는 결과를 기기 클립보드에 복사합니다. 전달된 내용은 이용자가 선택한 앱의 정책에 따라 처리됩니다.</p>
+
+<h2>8. 앱 권한</h2>
+<div class="scroll"><table>
+<thead><tr><th>권한</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td>인터넷, 네트워크 상태 확인</td><td>취약점 데이터 조회, 광고 표시, 백그라운드 확인을 네트워크가 연결됐을 때만 실행</td></tr>
+<tr><td>알림 표시</td><td>관심 패키지에 새 취약점이 생기거나 CISA KEV에 새 항목이 오를 때 알림(이용자가 설정에서 켠 경우에만, 12시간마다 확인)</td></tr>
+<tr><td>광고 ID(AD_ID)</td><td>Google AdMob의 광고 표시·성과 측정(6항의 방법으로 제한 가능)</td></tr>
+</tbody></table></div>
+<p>앱은 연락처·위치·사진·카메라·마이크·문자에 접근하지 않습니다.</p>
+
+<h2>9. 개인정보의 파기</h2>
+<p>기기에 저장된 정보는 이용자가 앱을 삭제하거나 앱 데이터를 지울 때 즉시 파기됩니다. 운영자는 별도로 보관하는 정보가 없습니다.</p>
+
+<h2>10. 정보주체의 권리</h2>
+<p>이용자는 앱 안에서 관심 패키지와 설정을 언제든 바꾸거나 지울 수 있고, 앱 삭제로 모든 데이터를 지울 수 있습니다. Google 등 외부 서비스가 처리하는 정보에 대한 요청은 해당 서비스에 직접 하실 수 있습니다.</p>
+
+<h2>11. 아동의 개인정보</h2>
+<p>서비스는 만 14세 미만 아동을 이용 대상으로 하지 않으며, 아동의 개인정보를 알면서 수집하지 않습니다.</p>
+
+<h2>12. 정보의 정확성</h2>
+<p>서비스가 보여 주는 점수와 우선순위는 공개 데이터베이스를 정리한 판단 보조 자료입니다. 데이터베이스의 갱신 시점과 버전 표기에 따라 실제와 다를 수 있으니, 조치 전에 각 원문(NVD, CISA, 제조사 공지)을 확인하세요. 서비스는 NIST, CISA, FIRST 등 어떤 기관이 만든 것이 아니며 이들과 관련이 없습니다.</p>
+
+<h2>13. 개인정보 보호책임자 및 문의</h2>
+<div class="scroll"><table>
+<tr><th>운영자</th><td>jjdev</td></tr>
+<tr><th>이메일</th><td>jdjhaha1@gmail.com</td></tr>
+</table></div>
+<p>개인정보 침해에 대한 신고나 상담은 개인정보침해신고센터(privacy.kisa.or.kr / 국번없이 118), 개인정보분쟁조정위원회(www.kopico.go.kr / 1833-6972)에 문의할 수 있습니다.</p>
+
+<h2>14. 방침의 변경</h2>
+<p>이 방침이 바뀌면 이 페이지에 변경 내용과 시행일을 게시합니다.</p>
+<p class="meta">공고일: 2026년 12월 15일 · 시행일: 2026년 12월 15일</p>
+</main>
+</body>
+</html>

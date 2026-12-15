@@ -1,0 +1,14 @@
+{
+  "_설명": "안드로이드 앱 원격 설정. 광고를 종류별로 끄거나, 최소 버전 아래면 업데이트 안내를 띄운다.",
+  "android": {
+    "ads": true,
+    "banner": true,
+    "interstitial": true,
+    "rewarded": true,
+    "interEvery": 2,
+    "interGapH": 24,
+    "interAfterH": 24,
+    "minVersionCode": 0,
+    "updateMessage": ""
+  }
+}
